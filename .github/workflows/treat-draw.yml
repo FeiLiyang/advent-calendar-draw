@@ -1,0 +1,28 @@
+# Save as .github/workflows/treat-draw.yml in a GitHub repo, next to treat_draw.py
+name: Peter Mac treat draw
+
+on:
+  schedule:
+    # Melbourne is on AEDT (UTC+11) all December, so 10:00 local = 23:00 UTC the day before.
+    - cron: "0 23 30 11 *"     # 10:00 Tue 1 Dec
+    - cron: "0 23 1-24 12 *"   # 10:00 2-25 Dec (script skips weekends; 25 Dec = Christmas message)
+  workflow_dispatch:          # lets you click "Run workflow" to test
+    inputs:
+      force:
+        description: "Draw now even if it isn't 10am"
+        default: "1"
+
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install slack_sdk
+      - run: python treat_draw.py
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_CHANNEL_ID: ${{ secrets.SLACK_CHANNEL_ID }}
+          FORCE: ${{ github.event.inputs.force }}
