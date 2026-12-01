@@ -19,7 +19,8 @@ from slack_sdk import WebClient
 TZ = zoneinfo.ZoneInfo("Australia/Melbourne")
 EMOJI = "peter_mac"
 PROMPT_TEXT = "Where are you working from today?"
-DRAW_HOUR = 10
+WINDOW_START = datetime.time(9, 30)
+WINDOW_END = datetime.time(10, 0)               # draws only if the run starts 9:30-9:59
 
 client = WebClient(token=os.environ["SLACK_BOT_TOKEN"])
 channel = os.environ["SLACK_CHANNEL_ID"]
@@ -30,8 +31,8 @@ END = datetime.date(2026, 12, 24)
 CHRISTMAS = datetime.date(2026, 12, 25)
 
 if os.environ.get("FORCE") != "1":
-    if now.hour != DRAW_HOUR:
-        print(f"Not 10am in Melbourne ({now:%a %d %b %H:%M}), skipping.")
+    if not WINDOW_START <= now.time() < WINDOW_END:
+        print(f"Not between 9:30 and 9:59 in Melbourne ({now:%a %d %b %H:%M}), skipping.")
         sys.exit(0)
     if now.date() == CHRISTMAS:
         client.chat_postMessage(channel=channel, text=":christmas_tree: Merry Christmas everyone! :santa: :gift:")
