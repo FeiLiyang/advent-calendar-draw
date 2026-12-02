@@ -2,10 +2,6 @@
 name: Peter Mac treat draw
 
 on:
-  schedule:
-    # Melbourne is on AEDT (UTC+11) all December, so 9:44 local = 22:44 UTC the day before. Avoid exact hour like 10:00.
-    - cron: "44 22 30 11 *"     # 9:44 Tue 1 Dec
-    - cron: "44 22 1-24 12 *"   # 9:44 2-25 Dec (script skips weekends; 25 Dec = Christmas message)
   workflow_dispatch:          # lets you click "Run workflow" to test
     inputs:
       force:
