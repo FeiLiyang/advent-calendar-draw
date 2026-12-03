@@ -13,6 +13,8 @@ Yearly cycle (Melbourne time; each run is started at ~9:44 by cron-job.org):
                                        never -> off for good: the workflow switches itself off
   1-24 Dec, weekdays                If ON: draw today's winner from everyone who reacted
                                     :peter_mac: to Slackbot's 8am check-in.
+  1-24 Dec, Sat & Sun               If ON: draw from everyone who reacted :peter_mac: Mon-Fri
+                                    that week and hasn't won yet that week.
   25 Dec                            If ON: post "Merry Christmas".
 
 No database needed: the bot finds its own poll / announcement messages in
@@ -33,6 +35,7 @@ Env vars:
 import datetime
 import os
 import random
+import re
 import sys
 import zoneinfo
 
@@ -83,19 +86,26 @@ def post(text, **kwargs):
     print(text)
 
 
-def find_message(start, end, marker, from_bot=True):
-    """Latest message between two dates (end exclusive) containing `marker`."""
+def find_messages(start, end, marker, from_bot=True):
+    """All messages between two dates (end exclusive) containing `marker`, newest first."""
     oldest, latest = at_midnight(start), at_midnight(end)
     if TEST_DATE:  # in test mode, search the real last 7 days instead of the pretend dates
         oldest, latest = (real_now - 7 * DAY).timestamp(), real_now.timestamp() + 60
+    found = []
     for page in client.conversations_history(
         channel=channel, oldest=str(oldest), latest=str(latest), limit=200
     ):
-        for m in page["messages"]:  # newest first
+        for m in page["messages"]:
             mine = m.get("user") == me["user_id"] or m.get("bot_id") == me.get("bot_id")
             if marker in m.get("text", "") and (mine or not from_bot):
-                return m
-    return None
+                found.append(m)
+    return found
+
+
+def find_message(start, end, marker, from_bot=True):
+    """Latest message between two dates (end exclusive) containing `marker`."""
+    found = find_messages(start, end, marker, from_bot)
+    return found[0] if found else None
 
 
 def reactors(message):
@@ -120,8 +130,9 @@ def retire():
 def post_poll():
     post(
         f":christmas_tree: *Advent Calendar Draw {year}?* :christmas_tree:\n"
-        f"Each weekday from 1 to 24 Dec at 9:45am, one lucky person working onsite "
-        f"(:{EMOJI}: in the morning check-in) gets the day's Advent calendar present.\n"
+        f"Every day from 1 to 24 Dec at 9:45am, one lucky person working onsite "
+        f"(:{EMOJI}: in the morning check-in) gets the day's Advent calendar present. "
+        f"Weekend presents go to someone who was onsite that week and hasn't won yet.\n"
         f"*{POLL_MARKER}*\n"
         f":{YES}: Yes! Summon the bot!\n"
         f":{NO}: No game this year, ask us again next year.\n"
@@ -140,7 +151,7 @@ def announce_result():
     tally = f"{yes} yes, {no} not this year, {never} never"
     if yes > no and yes > never:
         post(f":tada: The votes are in ({tally}): the {ON_MARKER} for {year}! "
-             f"Every weekday from 1 to 24 Dec at 9:45am :gift:")
+             f"Every day from 1 to 24 Dec at 9:45am :gift:")
     elif never > yes and never > no:
         post(f"The votes are in ({tally}): the Advent Calendar Draw is retired and "
              f"won't ask again. Bye bye Santa! :wave:")
@@ -156,7 +167,38 @@ def game_is_on():
     return find_message(RESULT_DAY, RESULT_DAY + DAY, ON_MARKER) is not None
 
 
+def people_count(group):
+    return f"{len(group)} person" if len(group) == 1 else f"{len(group)} people"
+
+
+def weekend_draw():
+    """Sat/Sun: draw from everyone who checked in :peter_mac: Mon-Fri this week
+    and hasn't already won since Monday (including Saturday's winner on Sunday)."""
+    monday = today - today.weekday() * DAY
+    checkins = find_messages(monday, monday + 5 * DAY, CHECKIN_TEXT, from_bot=False)
+    pool = set()
+    for c in checkins:
+        pool |= reactors(c).get(EMOJI, set())
+    winners = set()
+    for m in find_messages(monday, today, "Advent Calendar Day"):  # this week's draw posts
+        winners |= set(re.findall(r"<@(\w+)>", m.get("text", "")))
+    pool -= winners
+    day = f"Advent Calendar Day {today.day} ({today:%A})"
+    if not pool:
+        text = (f":christmas_tree: {day}: everyone who worked at Peter Mac this week has "
+                f"already won, so today's present stays wrapped :gift:")
+    else:
+        winner = random.choice(sorted(pool))
+        text = (f":christmas_tree: *{day}* :christmas_tree:\n"
+                f":gift: Today's present goes to <@{winner}>! "
+                f"({people_count(pool)} in the draw: at :{EMOJI}: this week, no win yet)")
+    post(text)
+
+
 def draw():
+    if today.weekday() >= 5:
+        weekend_draw()
+        return
     checkin = find_message(today, today + DAY, CHECKIN_TEXT, from_bot=False)
     if checkin is None:
         print("No check-in message found today.")
@@ -169,7 +211,7 @@ def draw():
         winner = random.choice(sorted(people))
         text = (f":christmas_tree: *Advent Calendar Day {today.day}* :christmas_tree:\n"
                 f":gift: Today's present goes to <@{winner}>! "
-                f"(drawn from {len(people)} people at :{EMOJI}:)")
+                f"(drawn from {people_count(people)} at :{EMOJI}:)")
     post(text, thread_ts=checkin["ts"], reply_broadcast=True)
 
 
@@ -191,10 +233,10 @@ if today == POLL_DAY and year not in SKIP_VOTE_YEARS:
 elif today == RESULT_DAY and year not in SKIP_VOTE_YEARS:
     announce_result()
 elif D(year, 12, 1) <= today <= D(year, 12, 24):
-    if today.weekday() < 5 and game_is_on():
-        draw()
+    if game_is_on():
+        draw()   # weekdays: today's check-in; weekends: this week's check-ins minus winners
     else:
-        print(f"No draw today ({today:%a %d %b}): weekend or game is off.")
+        print(f"No draw today ({today:%a %d %b}): game is off.")
 elif today == D(year, 12, 25):
     if game_is_on():
         post(":christmas_tree: Merry Christmas everyone! :santa: :gift:")
