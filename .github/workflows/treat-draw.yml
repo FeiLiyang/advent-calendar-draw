@@ -1,12 +1,26 @@
-# Save as .github/workflows/treat-draw.yml in a GitHub repo, next to treat_draw.py
-name: Peter Mac treat draw
+# Save as .github/workflows/treat-draw.yml in the GitHub repo, next to treat_draw.py.
+# No GitHub schedule: cron-job.org starts this every day at 9:44 Melbourne time with
+#   {"ref":"main","inputs":{"mode":"auto"}}
+name: Advent Calendar Draw
 
 on:
-  workflow_dispatch:          # lets you click "Run workflow" to test
+  workflow_dispatch:
     inputs:
-      force:
-        description: "Draw now even if it isn't 10am"
-        default: "1"
+      mode:
+        description: "auto = do whatever today's date calls for; draw = draw a winner now; poll = post the poll now"
+        type: choice
+        options: [auto, draw, poll]
+        default: auto
+      test_date:
+        description: "TEST ONLY: pretend it's 9:45am on this date, e.g. 2027-11-22 (leave blank for real runs)"
+        required: false
+      test_channel_id:
+        description: "TEST ONLY: post to this channel ID instead of #general (leave blank for real runs)"
+        required: false
+
+permissions:
+  contents: read
+  actions: write               # lets the workflow switch itself off if the vote is "never ask again"
 
 jobs:
   draw:
@@ -17,8 +31,15 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install slack_sdk
-      - run: python treat_draw.py
+      - id: bot
+        run: python treat_draw.py
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           SLACK_CHANNEL_ID: ${{ secrets.SLACK_CHANNEL_ID }}
-          FORCE: ${{ github.event.inputs.force }}
+          MODE: ${{ github.event.inputs.mode }}
+          TEST_DATE: ${{ github.event.inputs.test_date }}
+          TEST_CHANNEL_ID: ${{ github.event.inputs.test_channel_id }}
+      - if: steps.bot.outputs.retire == 'true'
+        run: gh workflow disable "${{ github.workflow }}" --repo "${{ github.repository }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
