@@ -12,9 +12,13 @@ Yearly cycle (Melbourne time; each run is started at ~9:44 by cron-job.org):
                                        no    -> off this year, poll again next year
                                        never -> off for good: the workflow switches itself off
   1-24 Dec, weekdays                If ON: draw today's winner from everyone who reacted
-                                    :peter_mac: to Slackbot's 8am check-in.
-  1-24 Dec, Sat & Sun               If ON: draw from everyone who reacted :peter_mac: Mon-Fri
-                                    that week and hasn't won yet that week.
+                                    :peter_mac: or an outside-event emoji (:unimelb:, :abacbs:, :wehi:,
+                                    :combine_logo:) to Slackbot's 8am check-in. If there's no
+                                    one, draw from today's :house: people.
+  1-24 Dec, Sat & Sun               If ON: draw from everyone who reacted :peter_mac:/events Mon-Fri
+                                    that week and hasn't won yet that week. If they've all
+                                    won, draw from that week's :house: people who haven't won.
+                                    If everyone has won, draw from everyone again.
   25 Dec                            If ON: post "Merry Christmas".
 
 No database needed: the bot finds its own poll / announcement messages in
@@ -43,6 +47,8 @@ from slack_sdk import WebClient
 
 TZ = zoneinfo.ZoneInfo("Australia/Melbourne")    # all dates/times are Melbourne time
 EMOJI = "peter_mac"                               # check-in reaction for working at Peter Mac
+HOME_EMOJI = "house"                               # check-in reaction for working from home
+EVENT_EMOJIS = ["unimelb", "abacbs", "combine_logo", "wehi"]   # check-in reactions for outside events
 CHECKIN_TEXT = "Where are you working from today?"
 YES, NO, NEVER = "robot_face", "x", "no_entry_sign"   # poll reactions
 POLL_MARKER = "Shall we run the Advent Calendar Draw this year?"
@@ -171,28 +177,52 @@ def people_count(group):
     return f"{len(group)} person" if len(group) == 1 else f"{len(group)} people"
 
 
+def eligible(r):
+    """Who's in the draw for one check-in: everyone at :peter_mac: or an outside event.
+    Returns (pool, emojis of events that had people)."""
+    pool = set(r.get(EMOJI, set()))
+    for e in EVENT_EMOJIS:
+        pool |= r.get(e, set())
+    return pool, [e for e in EVENT_EMOJIS if r.get(e)]
+
+
 def weekend_draw():
-    """Sat/Sun: draw from everyone who checked in :peter_mac: Mon-Fri this week
-    and hasn't already won since Monday (including Saturday's winner on Sunday)."""
+    """Sat/Sun: draw from everyone who was in a weekday draw pool Mon-Fri this week
+    (:peter_mac: or outside events) and hasn't won
+    since Monday (including Saturday's winner on Sunday). If they've all won, draw from
+    this week's :house: people who haven't won. If everyone has won, draw from everyone."""
     monday = today - today.weekday() * DAY
     checkins = find_messages(monday, monday + 5 * DAY, CHECKIN_TEXT, from_bot=False)
-    pool = set()
+    onsite, home, events = set(), set(), []
     for c in checkins:
-        pool |= reactors(c).get(EMOJI, set())
+        r = reactors(c)
+        pool_today, added = eligible(r)
+        onsite |= pool_today
+        events += [e for e in added if e not in events]
+        home |= r.get(HOME_EMOJI, set())
     winners = set()
     for m in find_messages(monday, today, "Advent Calendar Day"):  # this week's draw posts
         winners |= set(re.findall(r"<@(\w+)>", m.get("text", "")))
-    pool -= winners
+    everyone = onsite | home
+    onsite -= winners
+    home -= winners | onsite
+    where = " ".join(f":{e}:" for e in [EMOJI] + events)
     day = f"Advent Calendar Day {today.day} ({today:%A})"
-    if not pool:
-        text = (f":christmas_tree: {day}: everyone who worked at Peter Mac this week has "
-                f"already won, so today's present stays wrapped :gift:")
+    if onsite:
+        pool, note = onsite, f"second-chance draw: {people_count(onsite)} at {where} this week without a win yet"
+    elif home:
+        pool, note = home, (f"everyone at {where} this week has won, so this draw is from "
+                            f"{people_count(home)} at :{HOME_EMOJI}: this week without a win yet")
+    elif everyone:
+        pool, note = everyone, (f"everyone who checked in this week has already won, so this "
+                                f"draw is from all {people_count(everyone)} again")
     else:
-        winner = random.choice(sorted(pool))
-        text = (f":christmas_tree: *{day}* :christmas_tree:\n"
-                f":gift: Today's present goes to <@{winner}>! "
-                f"({people_count(pool)} in the draw: at :{EMOJI}: this week, no win yet)")
-    post(text)
+        post(f":christmas_tree: {day}: no one checked in this week, "
+             f"so today's present stays wrapped :gift:")
+        return
+    winner = random.choice(sorted(pool))
+    post(f":christmas_tree: *{day}* :christmas_tree:\n"
+         f":gift: Today's present goes to <@{winner}>! ({note})")
 
 
 def draw():
@@ -203,15 +233,21 @@ def draw():
     if checkin is None:
         print("No check-in message found today.")
         return
-    people = reactors(checkin).get(EMOJI, set())
+    r = reactors(checkin)
+    people, events = eligible(r)
+    where = " ".join(f":{e}:" for e in [EMOJI] + events)
+    note = f"drawn from {people_count(people)} at {where}"
+    if not people:  # no one at Peter Mac or an event: draw from people working from home
+        people = set(r.get(HOME_EMOJI, set()))
+        note = (f"no one at :{EMOJI}: or an event today, so drawn from "
+                f"{people_count(people)} at :{HOME_EMOJI}:")
     if not people:
-        text = (f":christmas_tree: Advent Calendar Day {today.day}: no one has checked in at "
-                f"Peter Mac yet today, so today's present stays wrapped :gift:")
+        text = (f":christmas_tree: Advent Calendar Day {today.day}: no one has checked in "
+                f"yet today, so today's present stays wrapped :gift:")
     else:
         winner = random.choice(sorted(people))
         text = (f":christmas_tree: *Advent Calendar Day {today.day}* :christmas_tree:\n"
-                f":gift: Today's present goes to <@{winner}>! "
-                f"(drawn from {people_count(people)} at :{EMOJI}:)")
+                f":gift: Today's present goes to <@{winner}>! ({note})")
     post(text, thread_ts=checkin["ts"], reply_broadcast=True)
 
 
